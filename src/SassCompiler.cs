@@ -134,12 +134,13 @@ namespace Blazorify.Sass {
 
 		private void Run(String inputPath, String outputPath, SassCompilerOptions options, List<String> extraIncludePaths) {
 			var args = new List<String>() {
-				$"\"{this.snapshotPath}\"",
-				$"\"{inputPath}\" \"{outputPath}\""
+				this.snapshotPath,
+				inputPath,
+				outputPath
 			};
 
 			foreach (var includePath in extraIncludePaths.Concat(options.IncludePaths)) {
-				args.Add($"--load-path=\"{includePath}\"");
+				args.Add($"--load-path={includePath}");
 			}
 
 			if (options.Style == "compressed") {
@@ -157,9 +158,7 @@ namespace Blazorify.Sass {
 			this.logger.LogDebug("[Compile] {dartPath} {sassArgs}", this.dartPath, String.Join(" ", args));
 
 			var process = new Process {
-				StartInfo = new ProcessStartInfo {
-					FileName = this.dartPath,
-					Arguments = String.Join(" ", args),
+				StartInfo = new ProcessStartInfo(this.dartPath, args) {
 					RedirectStandardError = true,
 					UseShellExecute = false,
 					CreateNoWindow = true
