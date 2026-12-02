@@ -110,6 +110,35 @@ namespace Blazorify.Sass.Tests {
 			Assert.Contains("color: blue;", File.ReadAllText(output));
 		}
 
+		/// <summary>
+		/// Linux and macOS allow quotes in folder names, so a project can live under one.
+		/// </summary>
+		[Fact]
+		public void CompileFile_PathWithQuotes_Compiles() {
+			Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows does not allow quotes in paths.");
+
+			using var temp = new TempDirectory();
+			temp.Write("my \"lib\"/_theme.scss", "$accent: blue;");
+			var input = temp.Write("my \"app\"/site.scss", "@use \"theme\"; a { color: theme.$accent; }");
+			var output = temp.Combine("my \"app\"/site.css");
+
+			this.compiler.CompileFile(input, output, new SassCompilerOptions { IncludePaths = [temp.Combine("my \"lib\"")] });
+
+			Assert.Contains("color: blue;", File.ReadAllText(output));
+		}
+
+		/// <summary>
+		/// Windows folder paths often end in a backslash, AppContext.BaseDirectory among them. The options after one must still apply.
+		/// </summary>
+		[Fact]
+		public void Compile_IncludePathWithTrailingBackslash_KeepsTheOtherOptions() {
+			var options = new SassCompilerOptions { IncludePaths = ["styles\\"], Style = "compressed" };
+
+			var css = this.compiler.Compile(".card { color: red; }", options);
+
+			Assert.Equal(".card{color:red}", css.Trim());
+		}
+
 		[Fact]
 		public void CompileFile_SourceMapEnabled_WritesMap() {
 			using var temp = new TempDirectory();
