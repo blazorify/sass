@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace Blazorify.Sass {
@@ -92,6 +93,10 @@ namespace Blazorify.Sass {
 		}
 
 		public String Compile(String scss, SassCompilerOptions options) {
+			return this.Compile(scss, options, CancellationToken.None);
+		}
+
+		public String Compile(String scss, SassCompilerOptions options, CancellationToken cancellationToken) {
 			var directory = Directory.CreateTempSubdirectory("blazorify-sass-").FullName;
 			var inputPath = Path.Combine(directory, "input.scss");
 			var outputPath = Path.Combine(directory, "output.css");
@@ -101,7 +106,7 @@ namespace Blazorify.Sass {
 
 				File.WriteAllText(inputPath, scss);
 
-				this.CompileFile(inputPath, outputPath, options);
+				this.CompileFile(inputPath, outputPath, options, cancellationToken);
 
 				return File.ReadAllText(outputPath);
 			} finally {
@@ -110,8 +115,12 @@ namespace Blazorify.Sass {
 		}
 
 		public void CompileFile(String inputPath, String outputPath, SassCompilerOptions options) {
+			this.CompileFile(inputPath, outputPath, options, CancellationToken.None);
+		}
+
+		public void CompileFile(String inputPath, String outputPath, SassCompilerOptions options, CancellationToken cancellationToken) {
 			if (options.Variables.Count == 0) {
-				this.Run(inputPath, outputPath, options, []);
+				this.Run(inputPath, outputPath, options, [], cancellationToken);
 				return;
 			}
 
@@ -126,13 +135,13 @@ namespace Blazorify.Sass {
 
 				File.WriteAllText(Path.Combine(directory, "_blazorify.scss"), module.ToString());
 
-				this.Run(inputPath, outputPath, options, [directory]);
+				this.Run(inputPath, outputPath, options, [directory], cancellationToken);
 			} finally {
 				Directory.Delete(directory, true);
 			}
 		}
 
-		private void Run(String inputPath, String outputPath, SassCompilerOptions options, List<String> extraIncludePaths) {
+		private void Run(String inputPath, String outputPath, SassCompilerOptions options, List<String> extraIncludePaths, CancellationToken cancellationToken) {
 			var args = new List<String>() {
 				this.snapshotPath,
 				inputPath,
@@ -157,7 +166,9 @@ namespace Blazorify.Sass {
 
 			this.logger.LogDebug("[Compile] {dartPath} {sassArgs}", this.dartPath, String.Join(" ", args));
 
-			var process = new Process {
+			cancellationToken.ThrowIfCancellationRequested();
+
+			using var process = new Process {
 				StartInfo = new ProcessStartInfo(this.dartPath, args) {
 					RedirectStandardError = true,
 					UseShellExecute = false,
@@ -166,15 +177,21 @@ namespace Blazorify.Sass {
 			};
 
 			process.Start();
-			var stderr = process.StandardError.ReadToEnd();
-			process.WaitForExit();
 
-			if (process.ExitCode != 0) {
-				throw new Exception($"SCSS compilation failed:\n{stderr}");
-			}
+			// A stylesheet such as `@while true {}` never ends on its own, so cancelling has to kill Dart.
+			using (cancellationToken.Register(() => process.Kill(true))) {
+				var stderr = process.StandardError.ReadToEnd();
+				process.WaitForExit();
 
-			if (!String.IsNullOrWhiteSpace(stderr)) {
-				this.logger.LogWarning("[Compile] {inputPath}:\n{sassWarnings}", inputPath, stderr);
+				cancellationToken.ThrowIfCancellationRequested();
+
+				if (process.ExitCode != 0) {
+					throw new Exception($"SCSS compilation failed:\n{stderr}");
+				}
+
+				if (!String.IsNullOrWhiteSpace(stderr)) {
+					this.logger.LogWarning("[Compile] {inputPath}:\n{sassWarnings}", inputPath, stderr);
+				}
 			}
 		}
 	}

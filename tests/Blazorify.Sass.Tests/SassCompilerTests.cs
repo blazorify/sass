@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -160,6 +162,42 @@ namespace Blazorify.Sass.Tests {
 
 			Assert.True(File.Exists(output));
 			Assert.False(File.Exists(output + ".map"));
+		}
+
+		[Fact]
+		public void CompileFile_RunawayCompileCancelled_KillsDartAndThrows() {
+			using var temp = new TempDirectory();
+			var input = temp.Write("runaway.scss", "@while true {} a { color: red; }");
+			var output = temp.Combine("runaway.css");
+			using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+			var stopwatch = Stopwatch.StartNew();
+
+			Assert.ThrowsAny<OperationCanceledException>(() => this.compiler.CompileFile(input, output, new SassCompilerOptions(), cancellation.Token));
+
+			Assert.InRange(stopwatch.Elapsed, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(15));
+
+			if (!OperatingSystem.IsWindows()) {
+				Assert.DoesNotContain(input, RunningCommandLines());
+			}
+		}
+
+		[Fact]
+		public void Compile_WithToken_Compiles() {
+			using var cancellation = new CancellationTokenSource();
+
+			var css = this.compiler.Compile(".card { color: red; }", new SassCompilerOptions { Style = "compressed" }, cancellation.Token);
+
+			Assert.Equal(".card{color:red}", css.Trim());
+		}
+
+		private static String RunningCommandLines() {
+			using var ps = Process.Start(new ProcessStartInfo("ps", ["-A", "-o", "args="]) {
+				RedirectStandardOutput = true
+			})!;
+			var lines = ps.StandardOutput.ReadToEnd();
+			ps.WaitForExit();
+
+			return lines;
 		}
 	}
 }
