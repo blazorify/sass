@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 
@@ -8,11 +10,8 @@ namespace Blazorify.Sass {
 		private readonly SassCompiler compiler;
 		private readonly ILogger<SassWatcher> logger;
 
-		private FileSystemWatcher? watcher;
-		private Timer? debounceTimer;
-		private String? watchedEntry;
-		private String? watchedOutput;
-		private SassCompilerOptions? watchedOptions;
+		private readonly List<FileSystemWatcher> watchers = [];
+		private readonly List<Timer> debounceTimers = [];
 
 		public SassWatcher(
 			SassCompiler compiler,
@@ -22,49 +21,67 @@ namespace Blazorify.Sass {
 			this.logger = logger;
 		}
 
+		/// <summary>
+		/// Recompiles the entry file whenever an SCSS file changes in its folder or in one of the include paths.
+		/// Call it once for each file to watch.
+		/// </summary>
 		public void Watch(String entryFile, String outputFile, SassCompilerOptions options) {
-			this.watchedEntry = Path.GetFullPath(entryFile);
-			this.watchedOutput = Path.GetFullPath(outputFile);
-			this.watchedOptions = options;
+			var entry = Path.GetFullPath(entryFile);
+			var output = Path.GetFullPath(outputFile);
 
-			var directory = Path.GetDirectoryName(this.watchedEntry)!;
+			this.logger.LogInformation("[Watch] Watching: {Entry}", entry);
 
-			this.logger.LogInformation("[Watch] Watching: {Entry}", this.watchedEntry);
-
-			this.watcher = new FileSystemWatcher {
-				Path = directory,
-				Filter = "*.scss",
-				IncludeSubdirectories = true,
-				NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
-			};
-
-			this.watcher.Changed += this.OnChanged;
-			this.watcher.Created += this.OnChanged;
-			this.watcher.Deleted += this.OnChanged;
-			this.watcher.Renamed += this.OnChanged;
-
-			this.watcher.EnableRaisingEvents = true;
-		}
-		private void OnChanged(Object sender, FileSystemEventArgs e) {
-			if (this.watchedEntry == null || this.watchedOutput == null || this.watchedOptions == null) {
-				return;
-			}
-
-			// Debounce 300ms
-			this.debounceTimer?.Dispose();
-			this.debounceTimer = new Timer(_ => {
+			var debounceTimer = new Timer(_ => {
 				try {
-					this.compiler.CompileFile(this.watchedEntry, this.watchedOutput, this.watchedOptions);
-					this.logger.LogInformation("[OnChanged] Recompiled: {Output}", this.watchedOutput);
+					this.compiler.CompileFile(entry, output, options);
+					this.logger.LogInformation("[OnChanged] Recompiled: {Output}", output);
 				} catch (Exception ex) {
 					this.logger.LogError(ex, "[OnChanged] Compilation failed");
 				}
-			}, null, 300, Timeout.Infinite);
+			});
+
+			this.debounceTimers.Add(debounceTimer);
+
+			// Sass ignores include paths that do not exist, but FileSystemWatcher throws on them.
+			var directories = options.IncludePaths
+				.Where(Directory.Exists)
+				.Select(Path.GetFullPath)
+				.Prepend(Path.GetDirectoryName(entry)!)
+				.Select(Path.TrimEndingDirectorySeparator)
+				.Distinct();
+
+			foreach (var directory in directories) {
+				var watcher = new FileSystemWatcher {
+					Path = directory,
+					Filter = "*.scss",
+					IncludeSubdirectories = true,
+					NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
+				};
+
+				watcher.Changed += OnChanged;
+				watcher.Created += OnChanged;
+				watcher.Deleted += OnChanged;
+				watcher.Renamed += OnChanged;
+
+				watcher.EnableRaisingEvents = true;
+
+				this.watchers.Add(watcher);
+			}
+
+			void OnChanged(Object sender, FileSystemEventArgs e) {
+				// Debounce 300ms
+				debounceTimer.Change(300, Timeout.Infinite);
+			}
 		}
 
 		public void Dispose() {
-			this.watcher?.Dispose();
-			this.debounceTimer?.Dispose();
+			foreach (var watcher in this.watchers) {
+				watcher.Dispose();
+			}
+
+			foreach (var debounceTimer in this.debounceTimers) {
+				debounceTimer.Dispose();
+			}
 		}
 	}
 }

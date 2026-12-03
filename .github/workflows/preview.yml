@@ -3,38 +3,114 @@ name: preview
 on:
   push:
     branches:
-      - preview
+      - dev
+  pull_request:
+    branches:
+      - dev
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-publish:
-    name: Build and Publish Preview Package
+  pack:
+    name: Pack
     runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v3
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
-      - name: Generate Preview Version
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Generate preview version
         id: version
         run: |
           BASE_VERSION=$(grep -oPm1 '(?<=<Version>)[^<]+' src/Blazorify.Sass.csproj)
           TIMESTAMP=$(date -u +"%y%m%d%H%M%S")
           echo "version=$BASE_VERSION-preview.$TIMESTAMP" >> "$GITHUB_OUTPUT"
 
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v3
+      - name: Pack
+        run: dotnet pack src/Blazorify.Sass.csproj --configuration Release --output ./artifacts /p:Version=${{ steps.version.outputs.version }}
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
         with:
-          dotnet-version: "9.0"
+          name: package
+          path: ./artifacts/*.nupkg
 
-      - name: Restore Dependencies
-        run: dotnet restore
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
 
-      - name: Build the Project
-        run: dotnet build --configuration Release /p:Version=${{ steps.version.outputs.version }}
+    # One runner per shipped Dart Sass binary that GitHub hosts: linux-x64, win-x64, osx-arm64 and osx-x64.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
 
-      - name: Pack NuGet Package
-        run: dotnet pack --configuration Release --output ./artifacts /p:Version=${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: ./artifacts
+
+      # The tests restore the package packed above, so they run against exactly what gets published.
+      - name: Test
+        run: dotnet test tests/Blazorify.Sass.Tests --configuration Release /p:BlazorifySassVersion=${{ needs.pack.outputs.version }}
+
+  # The rulesets on dev and main require a check with this name. It runs even when a test job failed,
+  # because a skipped required check would count as passed.
+  build-and-test-result:
+    name: Build and Test
+    needs: [pack, test]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Require every job to pass
+        if: needs.pack.result != 'success' || needs.test.result != 'success'
+        run: exit 1
+
+  publish-preview:
+    name: Publish Preview to NuGet
+    needs: [pack, build-and-test-result]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+
+    # id-token lets the job exchange a GitHub OIDC token for a short-lived NuGet key,
+    # so there is no long-lived NUGET_API_KEY left to expire.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Download tested package
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: ./artifacts
+
+      - name: NuGet Login
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
 
       - name: Publish to NuGet
-        run: |
-          dotnet nuget push ./artifacts/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
+        run: dotnet nuget push ./artifacts/*.nupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
